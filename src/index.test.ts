@@ -67,10 +67,9 @@ describe('openfox-github-copilot plugin', () => {
     await expect(register(registry)).resolves.toBeUndefined()
   })
 
-  it('registers RPCs, quota tool, and turn.completed hook when available', async () => {
+  it('registers RPCs and turn.completed hook when available', async () => {
     const configDirectory = await mkdtemp(join(tmpdir(), 'openfox-github-copilot-'))
     const rpcs: Record<string, Function> = {}
-    let registeredTool: any
     let registeredHook: any
 
     const registry: any = {
@@ -82,9 +81,7 @@ describe('openfox-github-copilot plugin', () => {
       registerRpc: vi.fn((method, handler) => {
         rpcs[method] = handler
       }),
-      registerTool: vi.fn((tool) => {
-        registeredTool = tool
-      }),
+      registerTool: vi.fn(),
       registerHook: vi.fn((event, handler) => {
         if (event === 'turn.completed') registeredHook = handler
       }),
@@ -94,7 +91,6 @@ describe('openfox-github-copilot plugin', () => {
 
     expect(registry.registerRpc).toHaveBeenCalledWith('copilot.getQuota', expect.any(Function))
     expect(registry.registerRpc).toHaveBeenCalledWith('copilot.syncQuota', expect.any(Function))
-    expect(registry.registerTool).toHaveBeenCalledWith(expect.objectContaining({ name: 'get_copilot_quota' }))
     expect(registry.registerHook).toHaveBeenCalledWith('turn.completed', expect.any(Function))
 
     // Test getQuota RPC
@@ -109,11 +105,6 @@ describe('openfox-github-copilot plugin', () => {
     const manualSyncResult = await rpcs['copilot.manualSync']?.()
     expect(manualSyncResult?.success).toBe(true)
     expect(manualSyncResult?.modelsCount).toBeDefined()
-
-    // Test tool execution
-    const toolExec = await registeredTool.execute({}, {})
-    expect(toolExec.success).toBe(true)
-    expect(toolExec.output).toContain('sources')
 
     // Test turn.completed hook execution
     await expect(registeredHook?.()).resolves.toBeUndefined()
