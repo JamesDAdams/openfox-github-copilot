@@ -37,6 +37,68 @@ function signalMerge(...signals: (AbortSignal | undefined)[]): AbortSignal {
   return controller.signal
 }
 
+function isImageAttachment(attachment: { mimeType: string }): boolean {
+  return attachment.mimeType.startsWith('image/')
+}
+
+/**
+ * Images carrying a base64 data URL, ready to be sent on the wire. The host
+ * resolves attachments before handing messages to the transport: for
+ * vision-capable models the image data URL stays on `attachments`, and this
+ * adapter is responsible for serializing it into the API-specific multimodal
+ * shape. Non-image attachments are left to the host, which inlines them as
+ * text in `content`.
+ */
+function imageDataUrls(message: LLMMessage): string[] {
+  return (message.attachments ?? []).filter(isImageAttachment).map((attachment) => attachment.data)
+}
+
+function requestHasImages(messages: LLMMessage[]): boolean {
+  return messages.some((message) => imageDataUrls(message).length > 0)
+}
+
+/**
+ * The host treats PDFs as vision attachments too, so they reach the transport
+ * on `attachments` without being inlined as text. Copilot's chat endpoints
+ * take images, not PDFs — reference them so the attachment is never silently
+ * dropped from the conversation.
+ */
+function pdfNotes(message: LLMMessage): string[] {
+  return (message.attachments ?? [])
+    .filter((attachment) => (attachment.mimeType as string) === 'application/pdf')
+    .map((attachment) => `[PDF attached: ${attachment.filename || 'document.pdf'} — content not transmissible as image]`)
+}
+
+function toChatCompletionsContent(message: LLMMessage): string | null | Array<Record<string, unknown>> {
+  const images = imageDataUrls(message)
+  const notes = pdfNotes(message)
+  const text = [message.content?.trim(), ...notes].filter(Boolean).join('\n\n')
+
+  if (images.length === 0) {
+    if (!text) return message.content === '' && notes.length === 0 ? null : text || ''
+    return text
+  }
+  const parts: Array<Record<string, unknown>> = []
+  if (text) parts.push({ type: 'text', text })
+  for (const url of images) parts.push({ type: 'image_url', image_url: { url } })
+  return parts
+}
+
+function toResponsesContent(message: LLMMessage): string | Array<Record<string, unknown>> {
+  const images = imageDataUrls(message)
+  const notes = pdfNotes(message)
+  const text = [message.content?.trim(), ...notes].filter(Boolean).join('\n\n')
+
+  if (images.length === 0) {
+    if (!text) return message.content === '' && notes.length === 0 ? '' : text || ''
+    return text
+  }
+  const parts: Array<Record<string, unknown>> = []
+  if (text) parts.push({ type: 'input_text', text })
+  for (const url of images) parts.push({ type: 'input_image', image_url: url })
+  return parts
+}
+
 function sanitizeSchema(obj: unknown): unknown {
   if (Array.isArray(obj)) return obj.map(sanitizeSchema)
   if (obj && typeof obj === 'object') {
@@ -408,7 +470,7 @@ export class GitHubCopilotTransportAdapter implements ProviderTransportAdapter {
     const convertMessage = (m: LLMMessage) => {
       const base: Record<string, unknown> = {
         role: m.role,
-        content: m.content === '' ? null : m.content,
+        content: m.role === 'user' ? toChatCompletionsContent(m) : m.content === '' ? null : m.content,
       }
       if (m.role === 'assistant' && m.toolCalls?.length) {
         base.tool_calls = m.toolCalls.map((tc) => ({
@@ -449,6 +511,7 @@ export class GitHubCopilotTransportAdapter implements ProviderTransportAdapter {
       headers: {
         'Content-Type': 'application/json',
         ...access.headers,
+        ...(requestHasImages(request.messages) ? { 'Copilot-Vision-Request': 'true' } : {}),
       },
       body: JSON.stringify(body),
       signal,
@@ -679,7 +742,10 @@ export class GitHubCopilotTransportAdapter implements ProviderTransportAdapter {
       if (m.role === 'tool') {
         input.push({ role: 'user', content: `[Tool result for ${(m.toolCallId || '').slice(0, 64)}]: ${m.content || ''}` })
       } else {
-        const msg: any = { role: m.role, content: m.content === '' ? '' : m.content }
+        const msg: any = {
+          role: m.role,
+          content: m.role === 'user' ? toResponsesContent(m) : m.content === '' ? '' : m.content,
+        }
         if (m.name) msg.name = m.name
         input.push(msg)
       }
@@ -708,6 +774,7 @@ export class GitHubCopilotTransportAdapter implements ProviderTransportAdapter {
       headers: {
         'Content-Type': 'application/json',
         ...access.headers,
+        ...(requestHasImages(request.messages) ? { 'Copilot-Vision-Request': 'true' } : {}),
       },
       body: JSON.stringify(body),
       signal: request.signal,
