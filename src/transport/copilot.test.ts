@@ -151,6 +151,33 @@ describe('GitHubCopilotTransportAdapter multimodal attachments', () => {
       expect(call!.headers['Copilot-Vision-Request']).toBeUndefined()
     })
 
+    it('sends an empty string, never null, for empty tool message content', async () => {
+      const captured = stubFetch()
+      const { transport, listModels } = createTransport()
+      await listModels()
+
+      await transport.complete(
+        {
+          messages: [
+            { role: 'user', content: 'Run it' },
+            {
+              role: 'assistant',
+              content: '',
+              toolCalls: [{ id: 'call-1', name: 'run_command', arguments: { command: 'ls' } }],
+            },
+            { role: 'tool', content: '', toolCallId: 'call-1' },
+          ],
+        },
+        { providerId: 'github-copilot', credentialRef: 'cred', model: 'claude-haiku-5.5' },
+      )
+
+      const call = captured.find((c) => c.url.endsWith('/chat/completions'))
+      const toolMessage = (call!.body['messages'] as any[]).find((m) => m.role === 'tool')
+      expect(toolMessage).toBeDefined()
+      expect(toolMessage.content).toBe('')
+      expect(toolMessage.content).not.toBeNull()
+    })
+
     it('does not turn non-image attachments into image parts', async () => {
       const captured = stubFetch()
       const { transport, listModels } = createTransport()

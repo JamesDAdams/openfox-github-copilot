@@ -470,7 +470,14 @@ export class GitHubCopilotTransportAdapter implements ProviderTransportAdapter {
     const convertMessage = (m: LLMMessage) => {
       const base: Record<string, unknown> = {
         role: m.role,
-        content: m.role === 'user' ? toChatCompletionsContent(m) : m.content === '' ? null : m.content,
+        content:
+          m.role === 'user'
+            ? toChatCompletionsContent(m)
+            : m.role === 'tool'
+              ? (m.content ?? '')
+              : m.content === ''
+                ? null
+                : m.content,
       }
       if (m.role === 'assistant' && m.toolCalls?.length) {
         base.tool_calls = m.toolCalls.map((tc) => ({
